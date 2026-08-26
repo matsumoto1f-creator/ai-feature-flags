@@ -1,0 +1,35 @@
+[project]
+name = "ai-feature-flags"
+version = "0.1.0"
+description = "Feature flags for AI features, where 'working' is a gradient: staged rollout gated on a non-inferiority test, with asymmetric automatic rollback."
+requires-python = ">=3.11"
+# prompt-experiments supplies the statistics. It is a real dependency rather than a
+# vendored copy: the canary gate and its sequential monitoring are the same maths the
+# A/B platform already got right, and maintaining a second copy is how the two
+# quietly diverge.
+dependencies = [
+    "pydantic>=2.7",
+    "scipy>=1.13",
+    "numpy>=1.26",
+    "prompt-experiments @ git+https://github.com/matsumoto1f-creator/prompt-experiments.git",
+]
+
+[project.optional-dependencies]
+anthropic = ["anthropic>=1.0.0"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+aiflags = "ai_feature_flags.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ai_feature_flags"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

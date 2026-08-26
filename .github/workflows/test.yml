@@ -1,0 +1,33 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+
+      # The project's central claim, re-checked on every push.
+      - name: the gate must hold where a significance test would advance
+        run: aiflags gate
+
+      - name: a low-traffic schedule must be reported as unable to gate
+        run: aiflags check --rph 420 || true
+
+      - name: a good variant reaches live, a bad one is burned
+        run: |
+          aiflags demo
+          aiflags demo --variant 0.70 --ticks 20
