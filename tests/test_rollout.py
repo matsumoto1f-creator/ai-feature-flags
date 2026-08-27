@@ -27,8 +27,9 @@ SCHEDULE = [
 
 
 def make(**quality) -> Flag:
-    flag = Flag(name="f", schedule=list(SCHEDULE),
-                quality=QualityConfig(margin=0.03, min_n_per_arm=150, **quality))
+    defaults = {"margin": 0.03, "min_n_per_arm": 150}
+    defaults.update(quality)
+    flag = Flag(name="f", schedule=list(SCHEDULE), quality=QualityConfig(**defaults))
     return rollout.start(flag, now=T0)
 
 
@@ -206,9 +207,10 @@ def test_two_rollbacks_burn_the_flag():
 
 
 def test_stage_dwell_time_gates_separately_from_quality():
-    flag = make()
-    # The window has to be large enough for the quality gate to actually pass, or this
-    # tests the wrong hold. QualityTracker caps at its size and silently keeps the tail.
+    # The FLAG's window is authoritative at the decision point, so it has to be
+    # configured here too — handing in a big tracker is not enough, which is the
+    # whole point of the window_size fix.
+    flag = make(window_size=6000)
     tracker = QualityTracker(size=6000)
     _fill(tracker, "f", "baseline", 6000, 0.80)
     _fill(tracker, "f", "experimental", 6000, 0.80)
@@ -218,6 +220,33 @@ def test_stage_dwell_time_gates_separately_from_quality():
 
     later = rollout.check(flag, tracker, now=T0 + timedelta(hours=3))
     assert later.action == "advance"
+
+
+def test_the_configured_window_size_is_actually_honoured():
+    """The defect: QualityConfig.window_size was documented as 'rolling evaluations
+    kept per arm' and never reached QualityTracker. Setting it to 10 retained 50 —
+    the setting was decorative, which is a claim of capability the code did not have.
+    """
+    flag = make(window_size=10, min_n_per_arm=5)
+    tracker = QualityTracker()                      # built with its own default of 500
+    _fill(tracker, "f", "baseline", 100, 0.80)
+    _fill(tracker, "f", "experimental", 100, 0.20)  # only the LAST 10 should be read
+
+    decision = rollout.check(flag, tracker, now=T0 + timedelta(hours=3))
+    assert decision.verdict is not None
+    assert decision.verdict.n_variant == 10, "the flag's window must win over the tracker's"
+
+
+def test_the_gated_metric_is_named_in_every_decision():
+    """QualityConfig.metric was declared and read nowhere — a decision that does not
+    say what it measured cannot be argued with."""
+    flag = make(metric="answer_relevance", min_n_per_arm=5)
+    tracker = QualityTracker()
+    _fill(tracker, "f", "baseline", 200, 0.80)
+    _fill(tracker, "f", "experimental", 200, 0.80)
+
+    decision = rollout.check(flag, tracker, now=T0 + timedelta(hours=3))
+    assert "answer_relevance" in decision.reason
 
 
 # ---- feasibility --------------------------------------------------------

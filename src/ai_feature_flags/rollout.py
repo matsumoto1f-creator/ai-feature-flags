@@ -102,12 +102,16 @@ def check(
             at=now,
         )
 
-    baseline = tracker.stats(flag.name, "baseline", hours=window_hours, now=now)
-    variant = tracker.stats(flag.name, "experimental", hours=window_hours, now=now)
+    window = flag.quality.window_size
+    baseline = tracker.stats(flag.name, "baseline", hours=window_hours, now=now, limit=window)
+    variant = tracker.stats(flag.name, "experimental", hours=window_hours, now=now, limit=window)
 
     verdict = evaluate_gate(
         baseline.passes, baseline.n, variant.passes, variant.n, gate_config(flag)
     )
+    # Named in every decision. A gate that does not say what it measured cannot be
+    # argued with, and this field was declared and read nowhere.
+    metric = flag.quality.metric
 
     if verdict.decision == "rollback":
         # A single bad check is not enough. See QualityConfig.sustained_breaches:
@@ -117,14 +121,14 @@ def check(
         if flag.consecutive_breaches + 1 < needed:
             return RolloutDecision(
                 "breach", flag, verdict,
-                f"rollback condition met ({flag.consecutive_breaches + 1} of {needed} consecutive "
+                f"[{metric}] rollback condition met ({flag.consecutive_breaches + 1} of {needed} consecutive "
                 f"checks). Holding traffic flat until it persists or clears. {verdict.reason}",
                 at=now,
             )
-        return RolloutDecision("rollback", flag, verdict, verdict.reason, at=now)
+        return RolloutDecision("rollback", flag, verdict, f"[{metric}] {verdict.reason}", at=now)
 
     if verdict.decision in ("hold", "insufficient_data"):
-        return RolloutDecision("hold", flag, verdict, verdict.reason, at=now)
+        return RolloutDecision("hold", flag, verdict, f"[{metric}] {verdict.reason}", at=now)
 
     # The gate says advance. Time in stage is a separate, non-statistical condition:
     # a quiet hour is not the same evidence as a busy one, and some failures only
@@ -137,16 +141,16 @@ def check(
         if elapsed < stage.min_hours:
             return RolloutDecision(
                 "hold", flag, verdict,
-                f"quality gate passed, but this stage has run {elapsed:.1f}h of its "
+                f"[{metric}] quality gate passed, but this stage has run {elapsed:.1f}h of its "
                 f"{stage.min_hours:g}h minimum. Time in stage is not a statistical condition — "
                 "it is there because some failures only show up across a full traffic cycle.",
                 at=now,
             )
 
     if flag.is_final_stage:
-        return RolloutDecision("complete", flag, verdict, f"final stage passed. {verdict.reason}", at=now)
+        return RolloutDecision("complete", flag, verdict, f"[{metric}] final stage passed. {verdict.reason}", at=now)
 
-    return RolloutDecision("advance", flag, verdict, verdict.reason, at=now)
+    return RolloutDecision("advance", flag, verdict, f"[{metric}] {verdict.reason}", at=now)
 
 
 def apply(decision: RolloutDecision, tracker: QualityTracker, actor: str = "auto",

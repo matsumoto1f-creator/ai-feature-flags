@@ -14,6 +14,15 @@ already made once.
 
 ## Lab notes (what not to try)
 
+- **A declared config field that nothing reads is a claim of capability the code does
+  not have.** `QualityConfig.window_size` was documented as "rolling evaluations kept
+  per arm" and never reached `QualityTracker` — setting it to 10 retained 500.
+  `QualityConfig.metric` was read nowhere. Both were found by grepping for model
+  fields never referenced outside their own module; run that grep before shipping.
+- **Config must be authoritative at the DECISION point**, not at construction. The
+  window is applied where the gate reads stats, so a flag gets its configured window
+  regardless of which tracker it was handed.
+
 - **Never set a decision threshold at the null.** Rolling back when the variant is
   "worse than zero" fires at a rate equal to its alpha (measured: 19.4% against an
   identical variant) and does NOT improve with more data. Thresholds need a margin.

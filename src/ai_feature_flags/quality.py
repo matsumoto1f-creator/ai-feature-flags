@@ -52,14 +52,20 @@ class QualityWindow:
         while len(self.events) > self.size:
             self.events.popleft()
 
-    def recent(self, hours: float | None = None, now: datetime | None = None) -> list[QualityEvent]:
-        if hours is None:
-            return list(self.events)
-        cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=hours)
-        return [e for e in self.events if e.at >= cutoff]
+    def recent(self, hours: float | None = None, now: datetime | None = None,
+               limit: int | None = None) -> list[QualityEvent]:
+        events = list(self.events)
+        if hours is not None:
+            cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=hours)
+            events = [e for e in events if e.at >= cutoff]
+        # The caller's window wins. A flag that configures window_size must get that
+        # window even when the tracker it was handed was built with a different one —
+        # otherwise the setting is decorative, which it was.
+        return events[-limit:] if limit is not None else events
 
-    def stats(self, hours: float | None = None, now: datetime | None = None) -> WindowStats:
-        events = self.recent(hours, now)
+    def stats(self, hours: float | None = None, now: datetime | None = None,
+              limit: int | None = None) -> WindowStats:
+        events = self.recent(hours, now, limit)
         if not events:
             return WindowStats()
 
@@ -95,8 +101,8 @@ class QualityTracker:
         return self._windows.setdefault((flag_name, variant), QualityWindow(self._size))
 
     def stats(self, flag_name: str, variant: str, hours: float | None = None,
-              now: datetime | None = None) -> WindowStats:
-        return self.window(flag_name, variant).stats(hours, now)
+              now: datetime | None = None, limit: int | None = None) -> WindowStats:
+        return self.window(flag_name, variant).stats(hours, now, limit)
 
 
 def default_scorer(text: str) -> tuple[float, bool]:
