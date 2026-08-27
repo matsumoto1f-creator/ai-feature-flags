@@ -218,6 +218,16 @@ def test_stage_dwell_time_gates_separately_from_quality():
     early = rollout.check(flag, tracker, now=T0 + timedelta(minutes=30))
     assert early.action == "hold" and "minimum" in early.reason
 
+    # Dwell time satisfied and quality equal: the gate now passes. It still holds
+    # once, because advancing takes sustained evidence (see sustained_advances) —
+    # but for a DIFFERENT reason than the early hold, which is the thing this test
+    # is here to keep separate. If dwell and quality ever collapse into one gate,
+    # this reason check goes red.
+    mid = rollout.check(flag, tracker, now=T0 + timedelta(hours=3))
+    assert mid.action == "hold"
+    assert "minimum" not in mid.reason and "consecutive" in mid.reason
+    rollout.apply(mid, tracker)
+
     later = rollout.check(flag, tracker, now=T0 + timedelta(hours=3))
     assert later.action == "advance"
 

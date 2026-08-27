@@ -51,6 +51,15 @@ class RolloutDecision:
     at: datetime | None = None
 
 
+def tracker_for(flag: Flag) -> QualityTracker:
+    """A tracker sized for this flag's configured window.
+
+    Capacity has to be right at the WRITE side: a read-site limit can narrow a window
+    but never widen one, because the events it would need were already dropped.
+    """
+    return QualityTracker(size=flag.quality.window_size)
+
+
 def gate_config(flag: Flag) -> GateConfig:
     q = flag.quality
     return GateConfig(
@@ -70,6 +79,15 @@ def check(
 ) -> RolloutDecision:
     """Evaluate one rollout tick. Pure: returns what should happen, changes nothing."""
     now = now or datetime.now(timezone.utc)
+
+    if flag.state == "paused":
+        # A human froze this rollout. Falling through to the gate would let the next
+        # tick advance it — one-signed toward more traffic on the variant, in exactly
+        # the situation pause exists for. Only resume() leaves this state.
+        return RolloutDecision(
+            "hold", flag, None,
+            f"flag is paused at {flag.percentage:g}% — held until someone resumes it. "
+            "A pause is not a slow advance.", at=now)
 
     if flag.state in ("off", "live", "shadow"):
         return RolloutDecision("hold", flag, None, f"flag is {flag.state}; nothing to advance", at=now)
@@ -103,15 +121,17 @@ def check(
         )
 
     window = flag.quality.window_size
-    baseline = tracker.stats(flag.name, "baseline", hours=window_hours, now=now, limit=window)
-    variant = tracker.stats(flag.name, "experimental", hours=window_hours, now=now, limit=window)
+    metric = flag.quality.metric
+    # Grow the window if this flag needs more history than the tracker was built with.
+    tracker.ensure_size(window)
+    baseline = tracker.stats(flag.name, "baseline", hours=window_hours, now=now,
+                             limit=window, metric=metric)
+    variant = tracker.stats(flag.name, "experimental", hours=window_hours, now=now,
+                            limit=window, metric=metric)
 
     verdict = evaluate_gate(
         baseline.passes, baseline.n, variant.passes, variant.n, gate_config(flag)
     )
-    # Named in every decision. A gate that does not say what it measured cannot be
-    # argued with, and this field was declared and read nowhere.
-    metric = flag.quality.metric
 
     if verdict.decision == "rollback":
         # A single bad check is not enough. See QualityConfig.sustained_breaches:
@@ -150,6 +170,15 @@ def check(
     if flag.is_final_stage:
         return RolloutDecision("complete", flag, verdict, f"[{metric}] final stage passed. {verdict.reason}", at=now)
 
+    needed_advances = max(1, flag.quality.sustained_advances)
+    if flag.consecutive_advances + 1 < needed_advances:
+        return RolloutDecision(
+            "hold", flag, verdict,
+            f"[{metric}] gate passed ({flag.consecutive_advances + 1} of {needed_advances} "
+            f"consecutive checks). Advancing needs sustained evidence for the same reason "
+            f"rollback does — a single favourable check is a draw, not a result. {verdict.reason}",
+            at=now)
+
     return RolloutDecision("advance", flag, verdict, f"[{metric}] {verdict.reason}", at=now)
 
 
@@ -166,10 +195,23 @@ def apply(decision: RolloutDecision, tracker: QualityTracker, actor: str = "auto
     # consecutive, not merely frequent.
     if decision.action == "breach":
         flag.consecutive_breaches += 1
+        flag.consecutive_advances = 0
         return flag
     flag.consecutive_breaches = 0
 
+    # A hold that came from a passing gate is an advance-streak tick; anything else
+    # resets it. Consecutive, not merely frequent — the same rule as breaches.
+    if decision.action == "hold" and decision.verdict is not None:
+        if decision.verdict.decision == "advance":
+            flag.consecutive_advances += 1
+        else:
+            flag.consecutive_advances = 0
+        return flag
+    if decision.action != "advance":
+        flag.consecutive_advances = 0
+
     if decision.action == "advance":
+        flag.consecutive_advances = 0
         previous = flag.stage_index
         flag.stage_index += 1
         flag.state = "rolling_out"

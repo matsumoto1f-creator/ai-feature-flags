@@ -47,14 +47,26 @@ class QualityWindow:
     size: int = 500
     events: deque[QualityEvent] = field(default_factory=deque)
 
+    def ensure_size(self, size: int) -> None:
+        """Grow the window if a caller needs more history than it was built with.
+
+        Only ever grows. A read-site limit can narrow a window but cannot widen one —
+        events already dropped are gone — so the capacity has to be raised at the
+        WRITE side, before the data is discarded. Getting this backwards is why a flag
+        asking for 2199 observations silently received 500.
+        """
+        self.size = max(self.size, size)
+
     def add(self, event: QualityEvent) -> None:
         self.events.append(event)
         while len(self.events) > self.size:
             self.events.popleft()
 
     def recent(self, hours: float | None = None, now: datetime | None = None,
-               limit: int | None = None) -> list[QualityEvent]:
+               limit: int | None = None, metric: str | None = None) -> list[QualityEvent]:
         events = list(self.events)
+        if metric is not None:
+            events = [e for e in events if e.metric == metric]
         if hours is not None:
             cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=hours)
             events = [e for e in events if e.at >= cutoff]
@@ -64,8 +76,8 @@ class QualityWindow:
         return events[-limit:] if limit is not None else events
 
     def stats(self, hours: float | None = None, now: datetime | None = None,
-              limit: int | None = None) -> WindowStats:
-        events = self.recent(hours, now, limit)
+              limit: int | None = None, metric: str | None = None) -> WindowStats:
+        events = self.recent(hours, now, limit, metric)
         if not events:
             return WindowStats()
 
@@ -101,8 +113,14 @@ class QualityTracker:
         return self._windows.setdefault((flag_name, variant), QualityWindow(self._size))
 
     def stats(self, flag_name: str, variant: str, hours: float | None = None,
-              now: datetime | None = None, limit: int | None = None) -> WindowStats:
-        return self.window(flag_name, variant).stats(hours, now, limit)
+              now: datetime | None = None, limit: int | None = None,
+              metric: str | None = None) -> WindowStats:
+        return self.window(flag_name, variant).stats(hours, now, limit, metric)
+
+    def ensure_size(self, size: int) -> None:
+        self._size = max(self._size, size)
+        for window in self._windows.values():
+            window.ensure_size(size)
 
 
 def default_scorer(text: str) -> tuple[float, bool]:

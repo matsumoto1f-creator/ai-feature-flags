@@ -85,6 +85,11 @@ class QualityConfig(BaseModel):
     # falsely rolling back a healthy variant goes from unlikely to near-certain.
     # Requiring the breach to persist turns that rate into roughly its own power.
     sustained_breaches: int = 3
+    # Advancing needs sustained evidence too. Without this the asymmetry ran the WRONG
+    # way: rollback required N consecutive breaches while advance returned on a single
+    # check, so an identical variant advanced at least once across twelve checks 98.8%
+    # of the time. It was harder to protect users than to expose them.
+    sustained_advances: int = 2
 
 
 class Flag(BaseModel):
@@ -97,6 +102,7 @@ class Flag(BaseModel):
     quality: QualityConfig = Field(default_factory=QualityConfig)
     rollback_count: int = 0
     consecutive_breaches: int = 0   # resets on any non-rollback verdict
+    consecutive_advances: int = 0   # resets on any non-advance verdict
     burned: bool = False            # rolled back twice — needs a human, not a retry
     created_at: datetime = Field(default_factory=_now)
     stage_entered_at: datetime | None = None
@@ -157,6 +163,9 @@ class QualityEvent(BaseModel):
     latency_ms: float = 0.0
     errored: bool = False
     shadow: bool = False
+    # Which quality dimension this event scores. A flag gates on ONE metric; events
+    # for another must not be counted, or `QualityConfig.metric` is decorative.
+    metric: str = "quality"
     note: str = ""
 
 
